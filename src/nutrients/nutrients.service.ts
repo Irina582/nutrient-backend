@@ -192,6 +192,7 @@ export class NutrientsService {
       id: nutrient.id,
       name: nutrient.name,
       description: nutrient.description,
+      descriptionEn: nutrient.descriptionEn,
       dailyNorm: nutrient.dailyNorm ?? 0,
       unit: nutrient.unit ?? '',
       imageKey: imageUrl || nutrient.imageKey,

@@ -2,6 +2,7 @@ export class NutrientsResponseDto {
   id: number;
   name: string;
   description: string | null;
+  descriptionEn: string | null;
   dailyNorm: number;
   unit: string;
   imageKey: string;

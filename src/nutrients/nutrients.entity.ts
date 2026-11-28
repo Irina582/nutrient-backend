@@ -20,6 +20,9 @@ export class Nutrients {
   @Column({ type: 'text', nullable: true })
   description: string | null;
 
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  descriptionEn: string | null;
+
   @Column({ type: 'varchar', length: 20, default: 'черновик' })
   status: NutrientStatus;
 
