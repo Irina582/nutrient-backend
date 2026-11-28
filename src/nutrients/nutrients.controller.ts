@@ -33,7 +33,7 @@ export class NutrientsController {
     if (sessionId) {
       userId = await this.sessionService.getUserId(sessionId);
     }
-    return this.nutrientsService.findAll(filters, userId);
+    return this.nutrientsService.findAll(filters, userId, req.hostname);
   }
 
   @Get('feed')
@@ -44,7 +44,7 @@ export class NutrientsController {
     @Query('next') nextStr?: string,
   ): Promise<NutrientsResponseDto> {
     if (!idStr && nextStr !== 'true') {
-      throw new BadRequestException(); 
+      throw new BadRequestException();
     }
 
     const id = idStr ? parseInt(idStr, 10) : undefined;
@@ -55,8 +55,8 @@ export class NutrientsController {
     if (sessionId) {
       userId = await this.sessionService.getUserId(sessionId);
     }
-    
-    return this.nutrientsService.findFeed(id, next, userId);
+
+    return this.nutrientsService.findFeed(id, next, userId, req.hostname);
   }
 
   @Get('draft')
@@ -66,7 +66,7 @@ export class NutrientsController {
   async getDraft(
     @Req() req: Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto | null> {
-    return this.nutrientsService.findDraft(req.session.userId);
+    return this.nutrientsService.findDraft(req.session.userId, req.hostname);
   }
 
   @Post()
@@ -99,7 +99,7 @@ export class NutrientsController {
     @UploadedFiles() files: { image?: Express.Multer.File[]; video?: Express.Multer.File[] },
     @Req() req: Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto> {
-    return this.nutrientsService.createDraft(dto, files, req.session.userId);
+    return this.nutrientsService.createDraft(dto, files, req.session.userId, req.hostname);
   }
 
   @Put(':id/publish')
@@ -111,7 +111,7 @@ export class NutrientsController {
     @Body() dto: NutrientsPublishDto,
     @Req() req: Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto> {
-    return this.nutrientsService.publish(id, dto, req.session.userId);
+    return this.nutrientsService.publish(id, dto, req.session.userId, req.hostname);
   }
 
   @Delete(':id')

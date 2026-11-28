@@ -19,7 +19,11 @@ export class NutrientsService {
     private minioService: NutrientsMinioService,
   ) {}
 
-  async findAll(filters: NutrientsFiltersDto, userId: number | null): Promise<NutrientsResponseDto[]> {
+  async findAll(
+    filters: NutrientsFiltersDto,
+    userId: number | null,
+    host?: string,
+  ): Promise<NutrientsResponseDto[]> {
     const qb = this.nutrientsRepository.createQueryBuilder('n');
 
     qb.where('n.status = :status', { status: 'опубликован' });
@@ -37,10 +41,15 @@ export class NutrientsService {
     }
 
     const nutrients = await qb.getMany();
-    return Promise.all(nutrients.map((n_item) => this.toResponseDto(n_item, userId)));
+    return Promise.all(nutrients.map((n_item) => this.toResponseDto(n_item, userId, host)));
   }
 
-  async findFeed(id: number | undefined, next: boolean, userId: number | null): Promise<NutrientsResponseDto> {
+  async findFeed(
+    id: number | undefined,
+    next: boolean,
+    userId: number | null,
+    host?: string,
+  ): Promise<NutrientsResponseDto> {
     let nutrient: Nutrients | null = null;
 
     if (next) {
@@ -50,7 +59,7 @@ export class NutrientsService {
           order: { id: 'ASC' },
         });
       }
-      
+
       if (!nutrient) {
         nutrient = await this.nutrientsRepository.findOne({
           where: { status: 'опубликован' },
@@ -66,20 +75,21 @@ export class NutrientsService {
     }
 
     if (!nutrient) throw new NotFoundException();
-    return this.toResponseDto(nutrient, userId);
+    return this.toResponseDto(nutrient, userId, host);
   }
 
-  async findDraft(userId: number): Promise<NutrientsResponseDto | null> {
+  async findDraft(userId: number, host?: string): Promise<NutrientsResponseDto | null> {
     const draft = await this.nutrientsRepository.findOne({
       where: { status: 'черновик', creatorId: userId },
     });
-    return draft ? this.toResponseDto(draft, userId) : null;
+    return draft ? this.toResponseDto(draft, userId, host) : null;
   }
 
   async createDraft(
     dto: NutrientsCreateDto,
     files: { image?: Express.Multer.File[]; video?: Express.Multer.File[] },
     userId: number,
+    host?: string,
   ): Promise<NutrientsResponseDto> {
     const existingDraft = await this.nutrientsRepository.findOne({
       where: { status: 'черновик', creatorId: userId },
@@ -113,15 +123,16 @@ export class NutrientsService {
       imageKey,
       videoKey,
     });
-    
+
     await this.nutrientsRepository.save(nutrient);
-    return this.toResponseDto(nutrient, userId);
+    return this.toResponseDto(nutrient, userId, host);
   }
 
   async publish(
     id: number,
     dto: NutrientsPublishDto,
     userId: number,
+    host?: string,
   ): Promise<NutrientsResponseDto> {
     const nutrient = await this.nutrientsRepository.findOne({
       where: { id, status: 'черновик', creatorId: userId },
@@ -135,7 +146,7 @@ export class NutrientsService {
     nutrient.formedAt = new Date();
 
     await this.nutrientsRepository.save(nutrient);
-    return this.toResponseDto(nutrient, userId);
+    return this.toResponseDto(nutrient, userId, host);
   }
 
   async softDelete(id: number, userId: number): Promise<void> {
@@ -172,9 +183,10 @@ export class NutrientsService {
   private async toResponseDto(
     nutrient: Nutrients,
     userId: number | null,
+    host?: string,
   ): Promise<NutrientsResponseDto> {
-    const imageUrl = await this.minioService.getSignedUrl(nutrient.imageKey);
-    const videoUrl = await this.minioService.getSignedUrl(nutrient.videoKey);
+    const imageUrl = await this.minioService.getSignedUrl(nutrient.imageKey, host);
+    const videoUrl = await this.minioService.getSignedUrl(nutrient.videoKey, host);
 
     const likesCount = await this.nutrientsLikeRepository.count({
       where: { nutrientId: nutrient.id },
