@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Not, MoreThan } from 'typeorm';
+import { Repository, Not } from 'typeorm';
 import { Nutrients } from './nutrients.entity';
 import { NutrientsLike } from './nutrients_like.entity';
 import { NutrientsMinioService } from './nutrients_minio.service';
@@ -8,22 +8,56 @@ import { NutrientsCreateDto } from './dto/nutrients_create.dto';
 import { NutrientsPublishDto } from './dto/nutrients_publish.dto';
 import { NutrientsFiltersDto } from './dto/nutrients_filters.dto';
 import { NutrientsResponseDto } from './dto/nutrients_response.dto';
+import { NutrientsPaginatedResponseDto } from './dto/nutrients_paginated_response.dto';
+import { SessionService } from '../session/session.service';
 
 @Injectable()
 export class NutrientsService {
+  private readonly FEED_BATCH_SIZE = 100;
+
   constructor(
     @InjectRepository(Nutrients)
     private nutrientsRepository: Repository<Nutrients>,
     @InjectRepository(NutrientsLike)
     private nutrientsLikeRepository: Repository<NutrientsLike>,
     private minioService: NutrientsMinioService,
+    private sessionService: SessionService,
   ) {}
+
+  async ensureSessionFeed(sessionId: string): Promise<void> {
+    const exists = await this.sessionService.hasFeed(sessionId);
+    if (!exists) {
+      await this.generateSessionFeed(sessionId);
+    }
+  }
+
+  async generateSessionFeed(sessionId: string): Promise<number[]> {
+    const randomRows: Array<{ id: number }> = await this.nutrientsRepository
+      .createQueryBuilder('n')
+      .select('n.id', 'id')
+      .where('n.status = :status', { status: 'опубликован' })
+      .orderBy('RANDOM()')
+      .limit(this.FEED_BATCH_SIZE)
+      .getRawMany();
+
+    const ids = randomRows.map((row) => Number(row.id));
+    await this.sessionService.saveFeed(sessionId, ids);
+    return ids;
+  }
 
   async findAll(
     filters: NutrientsFiltersDto,
     userId: number | null,
+    sessionId: string,
     host?: string,
-  ): Promise<NutrientsResponseDto[]> {
+  ): Promise<NutrientsPaginatedResponseDto> {
+    // При загрузке приложения гарантируем, что лента из 100 карточек для этой сессии сформирована в Redis
+    await this.ensureSessionFeed(sessionId);
+
+    const page = filters.page && filters.page > 0 ? filters.page : 1;
+    const limit = filters.limit && filters.limit > 0 ? filters.limit : 12;
+    const offset = (page - 1) * limit;
+
     const qb = this.nutrientsRepository.createQueryBuilder('n');
 
     qb.where('n.status = :status', { status: 'опубликован' });
@@ -40,37 +74,82 @@ export class NutrientsService {
       qb.andWhere('n.dailyNorm <= :maxNorm', { maxNorm: filters.maxNorm });
     }
 
-    const nutrients = await qb.getMany();
-    return Promise.all(nutrients.map((n_item) => this.toResponseDto(n_item, userId, host)));
+    const total = await qb.getCount();
+
+    const nutrients = await qb
+      .orderBy('n.id', 'ASC')
+      .skip(offset)
+      .take(limit)
+      .getMany();
+
+    const data = await Promise.all(
+      nutrients.map((n_item) => this.toResponseDto(n_item, userId, host)),
+    );
+
+    return {
+      total,
+      page,
+      limit,
+      data,
+    };
   }
 
   async findFeed(
     id: number | undefined,
     next: boolean,
     userId: number | null,
+    sessionId: string,
     host?: string,
   ): Promise<NutrientsResponseDto> {
+    await this.ensureSessionFeed(sessionId);
+    const feedLength = await this.sessionService.getFeedLength(sessionId);
+
+    if (feedLength === 0) {
+      throw new NotFoundException();
+    }
+
     let nutrient: Nutrients | null = null;
 
-    if (next) {
+    if (!next && id !== undefined && !isNaN(id)) {
+      // Переход с плитки на конкретную карточку или обновление текущей после лайка
+      nutrient = await this.nutrientsRepository.findOne({
+        where: { id, status: 'опубликован' },
+      });
+
+      const orderInFeed = await this.sessionService.getFeedOrderByNutrientId(sessionId, id);
+      if (orderInFeed !== null) {
+        await this.sessionService.setFeedPosition(sessionId, orderInFeed);
+      }
+    } else if (next) {
+      let targetPos = await this.sessionService.getFeedPosition(sessionId);
+
       if (id !== undefined && !isNaN(id)) {
+        // Пользователь нажал «Следующий»
+        targetPos += 1;
+        if (targetPos > feedLength) {
+          // Просмотрены все 100 карточек -> формируем новые 100 случайных неповторяющихся карточек
+          await this.generateSessionFeed(sessionId);
+          targetPos = 1;
+        } else {
+          await this.sessionService.setFeedPosition(sessionId, targetPos);
+        }
+      }
+
+      const targetNutrientId = await this.sessionService.getFeedItemByOrder(sessionId, targetPos);
+      if (targetNutrientId !== null) {
         nutrient = await this.nutrientsRepository.findOne({
-          where: { status: 'опубликован', id: MoreThan(id) },
-          order: { id: 'ASC' },
+          where: { id: targetNutrientId, status: 'опубликован' },
         });
       }
 
+      // Если карточка из кэша была удалена, перегенерируем ленту и берём 1-ю
       if (!nutrient) {
-        nutrient = await this.nutrientsRepository.findOne({
-          where: { status: 'опубликован' },
-          order: { id: 'ASC' },
-        });
-      }
-    } else {
-      if (id !== undefined && !isNaN(id)) {
-        nutrient = await this.nutrientsRepository.findOne({
-          where: { id, status: 'опубликован' },
-        });
+        const freshIds = await this.generateSessionFeed(sessionId);
+        if (freshIds.length > 0) {
+          nutrient = await this.nutrientsRepository.findOne({
+            where: { id: freshIds[0], status: 'опубликован' },
+          });
+        }
       }
     }
 

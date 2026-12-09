@@ -1,17 +1,19 @@
 import {
   Controller, Get, Post, Put, Delete, Param, Query, Body,
   ParseIntPipe, UseInterceptors, UploadedFiles, BadRequestException,
-  HttpCode, HttpStatus, UseGuards, Req,
+  HttpCode, HttpStatus, UseGuards, Req, Res,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import express from 'express';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { ApiOperation, ApiCookieAuth } from '@nestjs/swagger';
+import { ApiOperation, ApiCookieAuth, ApiOkResponse } from '@nestjs/swagger';
+import { v4 as uuidv4 } from 'uuid';
 import { NutrientsService } from './nutrients.service';
 import { NutrientsCreateDto } from './dto/nutrients_create.dto';
 import { NutrientsPublishDto } from './dto/nutrients_publish.dto';
 import { NutrientsFiltersDto } from './dto/nutrients_filters.dto';
 import { NutrientsResponseDto } from './dto/nutrients_response.dto';
+import { NutrientsPaginatedResponseDto } from './dto/nutrients_paginated_response.dto';
 import { SessionGuard } from '../auth/guards/session.guard';
 import { SessionService } from '../session/session.service';
 
@@ -22,24 +24,39 @@ export class NutrientsController {
     private readonly sessionService: SessionService,
   ) {}
 
+  private getOrCreateSessionId(req: express.Request, res: express.Response): string {
+    let sessionId = req.cookies?.sessionId;
+    if (!sessionId) {
+      sessionId = `guest_${uuidv4()}`;
+      res.cookie('sessionId', sessionId, {
+        httpOnly: true,
+        secure: false,
+        sameSite: 'lax',
+        maxAge: 3600000,
+      });
+    }
+    return sessionId;
+  }
+
   @Get()
-  @ApiOperation({ summary: 'Получение списка опубликованных нутриентов с фильтрацией' })
+  @ApiOperation({ summary: 'Получение списка опубликованных нутриентов с фильтрацией и пагинацией' })
+  @ApiOkResponse({ type: NutrientsPaginatedResponseDto })
   async findAll(
     @Query() filters: NutrientsFiltersDto,
-    @Req() req: Request,
-  ): Promise<NutrientsResponseDto[]> {
-    let userId: number | null = null;
-    const sessionId = req.cookies?.sessionId;
-    if (sessionId) {
-      userId = await this.sessionService.getUserId(sessionId);
-    }
-    return this.nutrientsService.findAll(filters, userId, req.hostname);
+    @Req() req: express.Request,
+    @Res({ passthrough: true }) res: express.Response,
+  ): Promise<NutrientsPaginatedResponseDto> {
+    const sessionId = this.getOrCreateSessionId(req, res);
+    const userId = await this.sessionService.getUserId(sessionId);
+    return this.nutrientsService.findAll(filters, userId, sessionId, req.hostname);
   }
 
   @Get('feed')
-  @ApiOperation({ summary: 'Получение ленты (открытие карточки или следующей)' })
+  @ApiOperation({ summary: 'Получение ленты из Redis (открытие карточки или следующей)' })
+  @ApiOkResponse({ type: NutrientsResponseDto })
   async getFeed(
-    @Req() req: Request,
+    @Req() req: express.Request,
+    @Res({ passthrough: true }) res: express.Response,
     @Query('id') idStr?: string,
     @Query('next') nextStr?: string,
   ): Promise<NutrientsResponseDto> {
@@ -47,16 +64,12 @@ export class NutrientsController {
       throw new BadRequestException();
     }
 
+    const sessionId = this.getOrCreateSessionId(req, res);
     const id = idStr ? parseInt(idStr, 10) : undefined;
     const next = nextStr === 'true';
+    const userId = await this.sessionService.getUserId(sessionId);
 
-    let userId: number | null = null;
-    const sessionId = req.cookies?.sessionId;
-    if (sessionId) {
-      userId = await this.sessionService.getUserId(sessionId);
-    }
-
-    return this.nutrientsService.findFeed(id, next, userId, req.hostname);
+    return this.nutrientsService.findFeed(id, next, userId, sessionId, req.hostname);
   }
 
   @Get('draft')
@@ -64,7 +77,7 @@ export class NutrientsController {
   @ApiCookieAuth()
   @ApiOperation({ summary: 'Получение черновика авторизованного пользователя' })
   async getDraft(
-    @Req() req: Request & { session: { userId: number } },
+    @Req() req: express.Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto | null> {
     return this.nutrientsService.findDraft(req.session.userId, req.hostname);
   }
@@ -97,7 +110,7 @@ export class NutrientsController {
   async create(
     @Body() dto: NutrientsCreateDto,
     @UploadedFiles() files: { image?: Express.Multer.File[]; video?: Express.Multer.File[] },
-    @Req() req: Request & { session: { userId: number } },
+    @Req() req: express.Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto> {
     return this.nutrientsService.createDraft(dto, files, req.session.userId, req.hostname);
   }
@@ -109,7 +122,7 @@ export class NutrientsController {
   async publish(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: NutrientsPublishDto,
-    @Req() req: Request & { session: { userId: number } },
+    @Req() req: express.Request & { session: { userId: number } },
   ): Promise<NutrientsResponseDto> {
     return this.nutrientsService.publish(id, dto, req.session.userId, req.hostname);
   }
@@ -121,7 +134,7 @@ export class NutrientsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(
     @Param('id', ParseIntPipe) id: number,
-    @Req() req: Request & { session: { userId: number } },
+    @Req() req: express.Request & { session: { userId: number } },
   ): Promise<void> {
     await this.nutrientsService.softDelete(id, req.session.userId);
   }
@@ -134,7 +147,7 @@ export class NutrientsController {
   async like(
     @Param('id', ParseIntPipe) id: number,
     @Body('value') value: number,
-    @Req() req: Request & { session: { userId: number } },
+    @Req() req: express.Request & { session: { userId: number } },
   ): Promise<void> {
     await this.nutrientsService.toggleLike(id, value, req.session.userId);
   }
